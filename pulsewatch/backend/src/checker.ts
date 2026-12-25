@@ -1,6 +1,6 @@
-import { healthUrl, monitorInterval, nextState, saveCheck } from "./database.ts";
+import { activeTargets, saveCheck } from "./database.ts";
 import { discordWebhook, notifyDiscord } from "./discord.ts";
-import { policy, type Policy } from "./monitoring.ts";
+import { approved, type Target } from "./targets.ts";
 
 export interface CheckResult {
   status: "UP" | "DOWN";
@@ -38,14 +38,15 @@ async function validateJson(response: Response): Promise<string | null> {
   }
 }
 
-export async function checkHealth(options: Partial<Policy> = {}): Promise<CheckResult> {
-  const { timeoutMs, expectedStatus, validateJson: requireJson } = { ...policy, ...options };
+export async function checkHealth(target: Target): Promise<CheckResult> {
+  const { url, method, timeoutMs, expectedStatus, validateJson: requireJson } = target;
+  if (!target.enabled || !approved(url, method)) throw new Error("Monitor is disabled or unapproved");
   const start = performance.now();
   const signal = AbortSignal.timeout(timeoutMs);
   let response: Response | undefined;
   let errorMessage: string | null = null;
   try {
-    response = await fetch(healthUrl, { redirect: "manual", signal });
+    response = await fetch(url, { method, redirect: "manual", signal });
     const matches = expectedStatus === null ? response.ok : response.status === expectedStatus;
     if (!matches) {
       errorMessage = `HTTP ${response.status}`;
@@ -69,53 +70,59 @@ export async function checkHealth(options: Partial<Policy> = {}): Promise<CheckR
   };
 }
 
-let consecutiveFailures = 0;
 
-async function runCheck(store?: typeof saveCheck, webhook?: string) {
-  const result = await checkHealth();
-  let state = nextState(consecutiveFailures, result.status);
-  let saved = false;
-  if (store) {
-    try {
-      state = await store(result);
-      saved = true;
-    } catch {
-      console.error("Database write failed. Using memory for this check.");
-    }
-  }
-  consecutiveFailures = state.failures;
-  if (result.status === "UP") console.log(result);
-  else console.error(result);
-  if (state.opened) console.error("INCIDENT: API is down");
-  if (state.recovered) console.log("RECOVERY: API is back online");
-  console.log(`Consecutive failures: ${consecutiveFailures}`);
-  if (saved && webhook && (state.opened || state.recovered)) {
-    await notifyDiscord(webhook, result, state.failures);
+export async function runCheck(target: Target, store = saveCheck, webhook?: string) {
+  const result = await checkHealth(target);
+  console.log(`Monitor #${target.id}`, result);
+  const state = await store(result, target);
+  if (!state) return;
+  if (state.opened) console.error(`INCIDENT: Monitor #${target.id} is down`);
+  if (state.recovered) console.log(`RECOVERY: Monitor #${target.id} is back online`);
+  if (webhook && (state.opened || state.recovered)) {
+    await notifyDiscord(webhook, result, state.failures, target);
   }
 }
 
-export async function monitor(store?: typeof saveCheck, webhook?: string, readInterval?: typeof monitorInterval) {
-  let seconds = 5;
-  try {
-    if (policy.paused) return;
-    if (readInterval) {
-      try {
-        seconds = await readInterval();
-      } catch {
-        console.warn("Monitor interval unavailable. Using five seconds.");
-      }
+// One in-flight promise per ID. Completion sets the next due time without
+// making fast targets wait for slow requests or Discord deliveries.
+export class Scheduler {
+  private jobs = new Map<number, { revision: string; due: number; running: boolean }>();
+
+  tick(targets: Target[], check: (target: Target) => Promise<void>, now = Date.now) {
+    const active = new Set<number>();
+    for (const target of targets) {
+      if (!target.enabled || !approved(target.url, target.method)) continue;
+      active.add(target.id);
+      const job = this.jobs.get(target.id) ?? { revision: target.revision, due: 0, running: false };
+      if (job.running || (job.revision === target.revision && now() < job.due)) continue;
+      job.revision = target.revision;
+      job.running = true;
+      this.jobs.set(target.id, job);
+      void check(target).catch(() => {
+        console.error(`Monitor #${target.id} cycle failed. Retrying next interval.`);
+      }).finally(() => {
+        job.running = false;
+        job.due = now() + target.intervalSeconds * 1000;
+      });
     }
-    await runCheck(store, webhook);
-  } catch {
-    console.error("Unexpected monitoring error. Retrying next cycle.");
-  } finally {
-    setTimeout(() => monitor(store, webhook, readInterval), seconds * 1000);
+    for (const [id, job] of this.jobs) {
+      if (!active.has(id) && !job.running) this.jobs.delete(id);
+    }
   }
 }
 
 if (import.meta.main) {
   const webhook = discordWebhook(process.env.DISCORD_WEBHOOK_URL);
   console.log(webhook ? "Discord alerts enabled" : "Discord alerts disabled");
-  if (policy.paused) console.log("Monitoring paused. Restart after changing MONITOR_PAUSED.");
-  void monitor(saveCheck, webhook, monitorInterval);
+  const scheduler = new Scheduler();
+  async function poll() {
+    try {
+      scheduler.tick(await activeTargets(), target => runCheck(target, saveCheck, webhook));
+    } catch {
+      console.warn("Could not load approved monitors. Retrying.");
+    } finally {
+      setTimeout(poll, 1000);
+    }
+  }
+  void poll();
 }

@@ -1,4 +1,4 @@
 # Goal
 PulseWatch is being upgraded in nine phases toward multi-service API monitoring and incident management. The developer understands API, TypeScript, Express and PostgreSQL fundamentals. Implement each requested phase directly and explain the design for interviews. Verify, commit and push each completed phase as authorized in AGENTS.md.
 
-Phase 1 separates dashboard connectivity, current monitor freshness, check outcomes and observation coverage. The local project includes scheduled checks, PostgreSQL persistence, incident tracking, Discord alerts and a read-only React dashboard. The worker still checks only the approved local demo API. There is no public deployment or arbitrary target configuration.
+Phase 2 adds multiple independently scheduled monitors, approved local demo targets, monitor management, per-monitor analytics and incident histories. Apply migration 005 as the database owner to enable writes. Existing Phase 1 databases can still serve monitoring history before upgrading. The app uses a single worker, PostgreSQL, Discord alerts and React. There is no public deployment, authentication or arbitrary target configuration.

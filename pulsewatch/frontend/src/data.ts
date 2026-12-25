@@ -9,21 +9,29 @@ export interface Check {
   timestamp: string;
   error: string | null;
 }
-export interface Monitor {
-  id: number;
+export interface Settings {
+  method: "GET" | "HEAD";
+  failureThreshold: number;
+  enabled: boolean;
+  timeoutMs: number;
+  latencyThresholdMs: number;
+  expectedStatus: number | null;
+  validateJson: boolean;
   name: string;
   url: string;
   intervalSeconds: number;
+}
+
+export interface Monitor extends Settings {
+  id: number;
+  updatedAt: string;
   consecutiveFailures: number;
   createdAt: string;
   status: "UP" | "DOWN" | "DEGRADED" | "STALE" | "UNKNOWN" | "PAUSED";
   staleAt: string | null;
   lastCheck: Pick<Check, "timestamp" | "responseTime" | "status"> | null;
-  timeoutMs: number;
-  latencyThresholdMs: number;
-  expectedStatus: number | null;
-  validateJson: boolean;
 }
+
 export interface Incident {
   id: string;
   monitorId: number;
@@ -48,10 +56,17 @@ export interface Stats {
   slowestResponse: number | null;
   incidentCount: number;
 }
-export interface Dashboard {
+interface Management {
+  migrationRequired: boolean;
+  destinations: { name: string; url: string }[];
+  defaults: Settings;
+}
+
+export interface Dashboard extends Management {
+  refresh: () => void;
+  asOf: string;
   checks: Check[];
   monitors: Monitor[];
-  serverOffset: number;
   incidents: Incident[];
   stats: Stats;
   synced: number;
@@ -95,7 +110,7 @@ export function usePreference(key: string, fallback: string) {
   ] as const;
 }
 
-async function read<T>(path: string, signal: AbortSignal): Promise<T> {
+export async function read<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await fetch("/api/" + path, { signal, cache: "no-store" });
   if (!response.ok) throw new Error("Cannot load " + path.split("?")[0]);
   return response.json();
@@ -103,18 +118,31 @@ async function read<T>(path: string, signal: AbortSignal): Promise<T> {
 
 async function readMonitors(signal: AbortSignal) {
   const requested = Date.now();
-  const { monitors, asOf } = await read<{ monitors: Monitor[]; asOf: string }>("monitors", signal);
+  const { monitors, asOf, migrationRequired, destinations, defaults } = await read<Management & { monitors: Monitor[]; asOf: string }>("monitors", signal);
   // Use the server's clock for expiry, conservatively including time in flight.
-  return { monitors, asOf, serverOffset: Date.parse(asOf) - requested };
+  return { monitors, asOf, migrationRequired, destinations, defaults, serverOffset: Date.parse(asOf) - requested };
 }
 
 function deadline(m: Monitor) {
   return m.staleAt && m.status !== "STALE" ? Date.parse(m.staleAt) : Infinity;
 }
 
+// Recheck the remaining time after long waits or a system clock adjustment.
+function atDeadline(time: number, callback: () => void) {
+  let timer: number;
+  function wait() {
+    const remaining = time - Date.now();
+    if (remaining <= 0) callback();
+    else timer = window.setTimeout(wait, Math.min(remaining, 2_147_483_647));
+  }
+  wait();
+  return () => clearTimeout(timer);
+}
+
 export function useDashboard(range: string, seconds: number) {
-  const [snapshot, setSnapshot] = useState<Dashboard>();
-  const [error, setError] = useState(false);
+  const [snapshot, setSnapshot] = useState<Omit<Dashboard, "monitors" | "refresh">>();
+  const [health, setHealth] = useState<Awaited<ReturnType<typeof readMonitors>>>();
+  const [error, setError] = useState<"API offline" | "Sync failed" | null>(null);
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const [, expire] = useState(0);
@@ -124,8 +152,12 @@ export function useDashboard(range: string, seconds: number) {
     async function load() {
       setBusy(true);
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+      let gotMonitors = false;
       try {
         const current = await readMonitors(signal);
+        if (controller.signal.aborted) return;
+        gotMonitors = true;
+        setHealth(current);
         const query = "?" + new URLSearchParams({ range, asOf: current.asOf });
         const [stats, { checks }, { incidents }] = await Promise.all([
           read<Stats>("stats" + query, signal),
@@ -133,10 +165,10 @@ export function useDashboard(range: string, seconds: number) {
           read<{ incidents: Incident[] }>("incidents" + query + "&limit=100", signal),
         ]);
         if (controller.signal.aborted) return;
-        setSnapshot({ stats, ...current, checks, incidents, synced: Date.now(), range });
-        setError(false);
+        setSnapshot({ stats, checks, incidents, asOf: current.asOf, migrationRequired: current.migrationRequired, destinations: current.destinations, defaults: current.defaults, synced: Date.now(), range });
+        setError(null);
       } catch {
-        if (!controller.signal.aborted) setError(true);
+        if (!controller.signal.aborted) setError(gotMonitors ? "Sync failed" : "API offline");
       } finally {
         if (!controller.signal.aborted) {
           setBusy(false);
@@ -152,46 +184,47 @@ export function useDashboard(range: string, seconds: number) {
   }, [range, seconds, revision]);
   // A saved view must also expire between polls, in manual mode, and during an outage.
   useEffect(() => {
-    if (!snapshot) return;
-    const deadlines = snapshot.monitors.map(deadline).filter(Number.isFinite);
+    if (!health) return;
+    const deadlines = health.monitors.map(deadline).filter(Number.isFinite);
     if (!deadlines.length) return;
     const controller = new AbortController();
-    const timers = [...new Set(deadlines)].map((time) => window.setTimeout(async () => {
+    const timers = [...new Set(deadlines)].map((time) => atDeadline(time - health.serverOffset, async () => {
       expire(n => n + 1);
       if (!seconds || controller.signal.aborted) return;
       try {
         const current = await readMonitors(AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]));
         // Never overwrite a newer full sync with a late freshness request.
-        setSnapshot(previous => previous === snapshot ? { ...previous, ...current } : previous);
+        setHealth(previous => previous === health ? current : previous);
       } catch {
-        if (!controller.signal.aborted) setError(true);
+        if (!controller.signal.aborted) setError("API offline");
       }
-    }, Math.max(0, time - snapshot.serverOffset - Date.now())));
+    }));
     const wake = () => expire(n => n + 1);
     document.addEventListener("visibilitychange", wake);
     return () => {
       document.removeEventListener("visibilitychange", wake);
-      timers.forEach(clearTimeout);
+      timers.forEach(cancel => cancel());
       controller.abort();
     };
-  }, [snapshot, seconds]);
+  }, [health, seconds]);
   const data = snapshot?.range === range ? snapshot : undefined;
-  const now = Date.now() + (snapshot?.serverOffset ?? 0);
-  const monitors = snapshot?.monitors.map(m =>
+  const now = Date.now() + (health?.serverOffset ?? 0);
+  const monitors = health?.monitors.map(m =>
     deadline(m) <= now ? { ...m, status: "STALE" as const } : m
   ) ?? [];
+  const refresh = () => setRevision(n => n + 1);
   return {
-    data: data && { ...data, monitors },
+    data: data && { ...data, monitors, refresh },
     // Expire the badge immediately. In automatic mode wait for verification
     // before announcing a worker outage to screen readers on every poll.
-    stale: (seconds && !error ? snapshot?.monitors : monitors)?.some(m => m.status === "STALE"),
+    stale: (seconds && !error ? health?.monitors : monitors)?.some(m => m.status === "STALE"),
     unknown: monitors.some(m => m.status === "UNKNOWN"),
     lastSync: snapshot?.synced,
-    lastCheck: snapshot?.monitors.reduce((latest, monitor) =>
+    lastCheck: health?.monitors.reduce((latest, monitor) =>
       Math.max(latest, monitor.lastCheck ? Date.parse(monitor.lastCheck.timestamp) : 0), 0),
     busy,
     error,
-    refresh: () => setRevision((n) => n + 1),
+    refresh,
   };
 }
 

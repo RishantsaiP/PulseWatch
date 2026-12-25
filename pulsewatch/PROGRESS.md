@@ -1,5 +1,11 @@
 # Revamp progress
 
+## Phase 2 of 9 — Multi-service monitoring
+
+Implemented migration 005, monitor CRUD and scoped history, approved demo destinations, GET and HEAD, independent scheduling, revision checks, threshold-aware incidents, alert identification, management dialogs and status filters. The Phase 1 follow-up fixes are integrated. The scheduler now uses due timestamps instead of long worker timers.
+
+Verified type checking, build, 12 backend tests, seven database tests, two dashboard tests and two service integration tests. The integration suite used a separate pulsewatch_test database with the limited login. It checked concurrent failures, recovery, server restart, archive preservation, a service with 101 extra checks and real Chrome management. A separate migration rehearsal retained an existing monitor, check and open incident. Applied migration 005 to the original development database as its owner. Before and after row comparisons confirmed that one monitor, 63 checks and one incident were preserved. Verified create and archive privileges in a rolled-back transaction as pulsewatch_app. Confirmed that the dashboard on port 3000 exposes all five approved destinations and the original monitor history. Stopped the isolated preview. Keep one worker. Production demo access is disabled. Next milestone is the developer's Phase 3 brief.
+
 ## Phase 1 of 9 — Monitoring correctness and reliability
 
 The developer has requested a verified commit and GitHub push after each of the nine phases. Phase 1 is complete. Eight phases remain. Next, confirm the Phase 2 scope with the developer's brief. The worker still targets the approved local API only.
@@ -9,6 +15,10 @@ The API now reports current health independently of historical filters. The dash
 The worker honors the stored interval and uses shared optional settings for expected HTTP status, timeout, latency threshold, JSON validation and pause. Both processes need a restart after policy changes. No dependencies, schema changes or database reset were needed. The three-failure incident and first-success recovery rules remain. No separate worker heartbeat or historic pause records exist. Coverage counts sampled UTC minutes, including partial minutes, without inferring continuous health.
 
 Verified both TypeScript projects, production build, 12 backend tests, 7 PostgreSQL tests and 2 browser tests. Checked all four dashboard pages at widths 320, 375, 768, 1024 and 1440. A live HTTP 200 with JSON validation transitioned from UP to STALE at 11 seconds in a rolled-back transaction. Local history remained at 55 checks and one resolved incident. Test rows were rolled back. No Discord messages were sent.
+
+### Phase 1 follow-up review
+
+Reproduced and fixed a lost monitor update when analytics failed. The dashboard now keeps fresh monitor results independently of the last successful full sync. The worker and browser also split waits exceeding the signed 32-bit timer limit. Type checks, build, 13 backend tests, 7 PostgreSQL tests and 2 Chrome tests passed. The live dashboard matched API data and the database row fingerprints matched before and after verification. These review fixes were left uncommitted at the developer's request.
 
 ## Earlier development log
 The health route, JSON 404 handler and one-time checker are implemented. Run npm run check from the package directory. The checker prints HTTP status, parsed JSON and elapsed milliseconds.

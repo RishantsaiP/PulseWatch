@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Pool } from "pg";
-import { checkStats, healthUrl, listMonitors, monitorInterval, recentIncidents, recordCheck } from "../src/database.ts";
-import { policy } from "../src/monitoring.ts";
+import { Pool, type PoolClient } from "pg";
+import { checkStats, hasConfiguration, listMonitors, recentIncidents, recordCheck } from "../src/database.ts";
+import { defaults, destinations } from "../src/targets.ts";
 import { app } from "../src/app.ts";
 import { once } from "node:events";
+
+async function testTarget(client: PoolClient) {
+  if (!await hasConfiguration(client)) {
+    return (await client.query("SELECT id, '0' AS revision FROM public.monitors ORDER BY id LIMIT 1")).rows[0];
+  }
+  return (await client.query(
+    "INSERT INTO public.monitors(name,url) VALUES ('Temporary test',$1) RETURNING id,revision",
+    [destinations[0].url])).rows[0];
+}
 
 test("GET /api/stats returns numeric counts, check success percentage and latency", async (t) => {
   const server = app.listen(0, "127.0.0.1");
@@ -45,8 +54,9 @@ test("GET /api/monitors lists configured targets in ID order", async (t) => {
   const pool = new Pool();
   t.after(() => pool.end());
   const { monitors, asOf } = await response.json();
-  const { rows } = await pool.query(`SELECT * FROM public.monitors ORDER BY id`);
-  assert.equal(await monitorInterval(), rows.find(m => m.url === healthUrl).interval_seconds);
+  const { rows } = await pool.query(await hasConfiguration(pool)
+    ? "SELECT * FROM public.monitors WHERE archived_at IS NULL ORDER BY id"
+    : "SELECT * FROM public.monitors ORDER BY id");
   for (const monitor of monitors) {
     const last = await pool.query(`SELECT checked_at, response_time_ms, status FROM public.checks
       WHERE monitor_id=$1 AND checked_at <= $2 ORDER BY checked_at DESC, id DESC LIMIT 1`, [monitor.id, asOf]);
@@ -55,7 +65,7 @@ test("GET /api/monitors lists configured targets in ID order", async (t) => {
       timestamp: check.checked_at.toISOString(), status: check.status, responseTime: check.response_time_ms
     } : null);
     assert.ok(["UP","DOWN","UNKNOWN","DEGRADED","PAUSED","STALE"].includes(monitor.status));
-    assert.equal(monitor.timeoutMs, policy.timeoutMs);
+    assert.equal(monitor.timeoutMs, rows.find(r => r.id === monitor.id).timeout_ms ?? defaults.timeoutMs);
   }
   assert.deepEqual(monitors.map(({ id, name, url, intervalSeconds, consecutiveFailures, createdAt }: typeof rows[number]) =>
     ({ id, name, url, intervalSeconds, consecutiveFailures, createdAt })), rows.map(row => ({
@@ -123,6 +133,7 @@ test("coverage distinguishes missing minutes, repeated checks and failures witho
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    const target = await testTarget(client);
     const start = Math.ceil(Date.now() / 60000) * 60000 + 60000;
     const since = new Date(start);
     const until = new Date(start + 179999);
@@ -136,7 +147,7 @@ test("coverage distinguishes missing minutes, repeated checks and failures witho
       await recordCheck(client, {
         status: ms === 120000 ? "DOWN" : "UP", statusCode: ms === 120000 ? 500 : 200,
         timestamp: new Date(start + ms).toISOString(), responseTime: 10, error: null
-      });
+      }, target);
     }
     const stats = await checkStats(since, until, client);
     assert.equal(stats.checkSuccessRate, 66.67);
@@ -173,6 +184,7 @@ test("PostgreSQL stores checks and one incident through recovery", async () => {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    const target = await testTarget(client);
     const initial = await client.query("SELECT count(*)::int AS total FROM public.checks");
     const states = [];
     const statuses = ["UP", "DOWN", "DOWN", "DOWN", "DOWN", "UP", "UP"] as const;
@@ -184,7 +196,7 @@ test("PostgreSQL stores checks and one incident through recovery", async () => {
         responseTime: 12.5,
         timestamp: new Date(start + i * 5000).toISOString(),
         error: status === "UP" ? null : "Test server didn't respond"
-      }));
+      }, target));
       if (i === 3 || i === 5) {
         const [incident] = await recentIncidents(1, null, new Date(start + i * 5000), client);
         assert.equal(incident.reason, "Test server didn't respond");
@@ -193,7 +205,7 @@ test("PostgreSQL stores checks and one incident through recovery", async () => {
         assert.equal(incident.durationSeconds, i === 3 ? null : 10);
       }
     }
-    assert.deepEqual(states.map(s => s.failures), [0, 1, 2, 3, 4, 0, 0]);
+    assert.deepEqual(states.map(s => s?.failures), [0, 1, 2, 3, 4, 0, 0]);
     const checks = await client.query("SELECT count(*)::int AS total FROM public.checks");
     assert.equal(checks.rows[0].total, initial.rows[0].total + statuses.length);
     const incidents = await client.query(

@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   Menu,
   Radio,
+  Plus,
   RefreshCw,
   Settings,
   TriangleAlert,
@@ -17,6 +18,7 @@ import { makeClock, ranges, speeds, useDashboard, usePreference } from "./data";
 import { Dialog, Select } from "./ui";
 import { Breakdown, Latency, Metrics } from "./charts";
 import { Analytics, Incidents, Monitors } from "./records";
+import { MonitorEditor } from "./management";
 import "./style.css";
 
 const pages = {
@@ -61,12 +63,13 @@ function DashboardApp() {
   const [range, setRange] = usePreference("range", "all");
   const [speed, setSpeed] = usePreference("refresh", "15");
   const [zone, setZone] = usePreference("zone", "local");
+  const [adding, setAdding] = useState(false);
   const [settings, setSettings] = useState(false);
   const [menu, setMenu] = useState(false);
   const [spinning, setSpinning] = useState(false);
   const { data, error, busy, refresh, lastSync, lastCheck, stale, unknown } = useDashboard(range, Number(speed));
   const clock = useMemo(() => makeClock(zone === "utc"), [zone]);
-  const status = error ? "API offline" : !lastSync ? "Syncing" : speed === "0" ? "Manual" : "API online";
+  const status = error ?? (!lastSync ? "Syncing" : speed === "0" ? "Manual" : "API online");
   useEffect(() => {
     function navigate() {
       setPage(currentPage());
@@ -159,7 +162,7 @@ function DashboardApp() {
                   : error
                     ? "Update unavailable"
                     : "Loading dashboard…"}
-                {lastSync && <span>Last check {lastCheck ? clock(lastCheck, true) : "never"}</span>}
+                {lastCheck !== undefined && <span>Last check {lastCheck ? clock(lastCheck, true) : "never"}</span>}
                 {zone === "utc" && " UTC"}
               </p>
             </div>
@@ -171,6 +174,9 @@ function DashboardApp() {
                 icon={CalendarDays}
                 change={setRange}
               />
+              <button className="btn add-monitor" disabled={!data?.destinations?.length} onClick={() => setAdding(true)}>
+                <Plus size={16} /> Add Monitor
+              </button>
               <button
                 className="btn primary"
                 disabled={busy}
@@ -190,17 +196,20 @@ function DashboardApp() {
               <CircleAlert size={19} />
               <span>
                 Couldn’t refresh the dashboard.{" "}
-                {data ? "Showing the last saved view." : "Check that the API and PostgreSQL are running."}
+                {data ? "Showing the last synced history." : "Check that the API and PostgreSQL are running."}
               </span>
               <button onClick={refresh}>Retry</button>
             </div>
           )}
+          {data?.migrationRequired && <div className="notice" role="status">
+            Monitor management requires database migration 005. Existing monitoring remains available.
+          </div>}
           {(stale || unknown) && (
             <div className="notice" role="alert">
               <TriangleAlert size={19} />
               <span>
                 <strong>Monitoring worker may be inactive.</strong>{" "}
-                {stale ? "The latest check has expired." : "Waiting for the first check."}{" "}
+                {stale ? "At least one monitor has expired checks." : "Waiting for a new observation."}{" "}
                 {error || speed === "0" ? "Refresh to verify monitoring." : "Check that the worker is running."}
               </span>
             </div>
@@ -249,6 +258,7 @@ function DashboardApp() {
           </span>
         </footer>
       </div>
+      {adding && data && <MonitorEditor data={data} close={() => setAdding(false)} />}
       {settings && (
         <Dialog title="Settings" close={() => setSettings(false)}>
           <div className="preferences">

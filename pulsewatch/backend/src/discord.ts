@@ -10,7 +10,7 @@ export function discordWebhook(value?: string): string | undefined {
   return url;
 }
 
-export async function notifyDiscord(webhook: string, result: CheckResult, failures: number) {
+export async function notifyDiscord(webhook: string, result: CheckResult, failures: number, monitor: { id: number; name: string }) {
   const down = result.status === "DOWN";
   const description = down
     ? `${failures} consecutive failures. ${result.error ?? "Health check failed"}`
@@ -29,7 +29,8 @@ export async function notifyDiscord(webhook: string, result: CheckResult, failur
           description: description.slice(0, 1000),
           color: down ? 0xdc2626 : 0x16a34a,
           timestamp: result.timestamp,
-          fields: [{ name: "HTTP status", value: String(result.statusCode ?? "No response") }]
+          fields: [{ name: "Monitor", value: `#${monitor.id} ${monitor.name}` },
+            { name: "HTTP status", value: String(result.statusCode ?? "No response") }]
         }]
       })
     });

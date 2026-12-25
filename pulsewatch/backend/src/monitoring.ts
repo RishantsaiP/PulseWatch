@@ -1,4 +1,4 @@
-// The API and worker read the same policy for the one approved local target.
+// The API and worker read defaults for newly created monitors.
 export function readPolicy(env: NodeJS.ProcessEnv) {
   function integer(key: string, fallback: number, min: number, max: number) {
     const value = env[key]?.trim();

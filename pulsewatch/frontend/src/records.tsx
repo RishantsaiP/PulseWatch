@@ -1,6 +1,7 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ArrowRight, ArrowUpRight, ChevronRight, Download, Globe, Search } from "lucide-react";
-import { duration, format, period, type Dashboard, type Check, type Clock, type Incident } from "./data";
+import { MonitorActions } from "./management";
+import { read, duration, format, period, type Dashboard, type Check, type Clock, type Incident } from "./data";
 import { Badge, Dialog, Empty, Pager, Select } from "./ui";
 import { Latency } from "./charts";
 
@@ -49,13 +50,14 @@ function History({ rows, clock }: { rows: Check[]; clock: Clock }) {
 }
 
 export function Monitors({ data, clock, summary }: Props) {
+  const [status, setStatus] = useState("all");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<number>();
   const monitor = data.monitors.find((m) => m.id === selected);
   const monitors = data.monitors.filter((m) =>
-    (m.name + " " + m.url).toLowerCase().includes(search.trim().toLowerCase()),
+    (status === "all" || m.status === status) && (m.name + " " + m.url).toLowerCase().includes(search.trim().toLowerCase()),
   );
-  const detailChecks = data.checks.filter((c) => c.monitorId === selected);
+
   return (
     <section className="panel records">
       <Heading
@@ -64,6 +66,9 @@ export function Monitors({ data, clock, summary }: Props) {
           summary ? (
             <ViewAll page="monitors" />
           ) : (
+            <div className="flex items-center flex-wrap gap-2">
+            <Select compact label="Monitor status" value={status} change={setStatus}
+              options={{all:"All statuses", UP:"Up", DOWN:"Down", DEGRADED:"Degraded", STALE:"Stale", UNKNOWN:"Unknown", PAUSED:"Paused"}} />
             <label className="search">
               <Search size={16} />
               <input
@@ -74,6 +79,7 @@ export function Monitors({ data, clock, summary }: Props) {
                 onChange={(e) => setSearch(e.target.value)}
               />
             </label>
+            </div>
           )
         }
       >
@@ -109,7 +115,7 @@ export function Monitors({ data, clock, summary }: Props) {
         );
       })}
       {!monitors.length && (
-        <Empty>{search ? "No monitors match your search" : "No monitors registered"}</Empty>
+        <Empty>{search ? "No monitors match your search" : status !== "all" ? "No monitors with this status" : "No monitors registered"}</Empty>
       )}
       {monitor && (
         <Dialog title={monitor.name} close={() => setSelected(undefined)} wide>
@@ -118,7 +124,11 @@ export function Monitors({ data, clock, summary }: Props) {
             <Badge value={monitor.status} />
             <span className="note">Last check {monitor.lastCheck ? clock(monitor.lastCheck.timestamp, true) : "never"}</span>
           </div>
+          {!!data.destinations?.length && <MonitorActions data={data} monitor={monitor} close={() => setSelected(undefined)} />}
           <dl className="facts">
+            <div><dt>Method</dt><dd>{monitor.method}</dd></div>
+            <div><dt>Failure threshold</dt><dd>{monitor.failureThreshold}</dd></div>
+            <div><dt>Last updated</dt><dd>{clock(monitor.updatedAt, true)}</dd></div>
             <div>
               <dt>Check interval</dt>
               <dd>{monitor.intervalSeconds} seconds</dd>
@@ -144,11 +154,47 @@ export function Monitors({ data, clock, summary }: Props) {
               <dd>{monitor.expectedStatus ?? "2xx"}{monitor.validateJson && " + JSON"}</dd>
             </div>
           </dl>
-          <CheckHistory checks={detailChecks} range={data.range} clock={clock} />
+          <MonitorHistory key={monitor.id} id={monitor.id} data={data} clock={clock} />
         </Dialog>
       )}
     </section>
   );
+}
+
+function MonitorHistory({ id, data, clock }: Props & { id: number }) {
+  const [history, setHistory] = useState<Pick<Dashboard, "stats" | "checks" | "incidents">>();
+  const [failed, setFailed] = useState(false);
+  const { range, asOf } = data;
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+    const path = (kind: string) => "monitors/" + id + "/" + kind + "?" + new URLSearchParams({ range, asOf, limit: "100" });
+    Promise.all([
+      read<Dashboard["stats"]>(path("stats"), signal),
+      read<{ checks: Check[] }>(path("checks"), signal),
+      read<{ incidents: Incident[] }>(path("incidents"), signal)
+    ]).then(([stats, { checks }, { incidents }]) => {
+      if (controller.signal.aborted) return;
+      setFailed(false);
+      setHistory({ stats, checks, incidents });
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [id, range, asOf]);
+  if (failed) return <p role="alert">Unable to load monitor history. Refresh the dashboard to retry.</p>;
+  if (!history) return <p className="note">Loading monitor history…</p>;
+  const { stats } = history;
+  return <div className="grid gap-4">
+    <section className="panel measurement">
+      <h3>Monitor statistics <span className="period">· {period(range)}</span></h3>
+      <dl className="facts">
+        <div><dt>Check success</dt><dd>{format(stats.checkSuccessRate)}{stats.checkSuccessRate !== null && "%"}</dd></div>
+        <div><dt>Total checks</dt><dd>{format(stats.totalChecks)}</dd></div>
+        <div><dt>Incidents</dt><dd>{format(stats.incidentCount)}</dd></div>
+      </dl>
+    </section>
+    <CheckHistory checks={history.checks} range={range} clock={clock} scoped />
+    <Incidents data={{ ...data, ...history }} clock={clock} />
+  </div>;
 }
 
 export function Incidents({ data, clock, summary }: Props) {
@@ -248,7 +294,7 @@ function downloadChecks(checks: Check[]) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function CheckHistory({ checks, range, clock }: { checks: Check[]; range: string; clock: Clock }) {
+export function CheckHistory({ checks, range, clock, scoped }: { scoped?: boolean; checks: Check[]; range: string; clock: Clock }) {
   const [filter, setFilter] = useState("all");
   const [page, setPage] = useState(0);
   const rows = checks.filter((c) => filter === "all" || c.status === filter);
@@ -256,7 +302,7 @@ export function CheckHistory({ checks, range, clock }: { checks: Check[]; range:
   return (
     <section className="panel records check-history">
       <Heading
-        caption={period(range) + " · Latest 100 across monitors"}
+        caption={period(range) + (scoped ? " · Up to 100 for this monitor" : " · Up to 100 across monitors")}
         action={
           <div className="flex gap-2">
             <Select

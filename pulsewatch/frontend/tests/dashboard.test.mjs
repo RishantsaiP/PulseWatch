@@ -46,6 +46,7 @@ test("dashboard navigation, controls and recovery from connection errors", async
           id: 1,
           name: "PulseWatch",
           url: "http://127.0.0.1:3000/api/health",
+          method: "GET", enabled: true, failureThreshold: 3, updatedAt: checks[14].timestamp,
           intervalSeconds: 5,
           status: "DOWN",
           timeoutMs: 5000,
@@ -83,7 +84,7 @@ test("dashboard navigation, controls and recovery from connection errors", async
     }
     return offline
       ? route.fulfill({ status: 503 })
-      : route.fulfill({ json: responses[url.pathname.slice(5)] });
+      : route.fulfill({ json: responses[url.pathname.split("/").at(-1)] });
   });
   const click = (name) => page.getByRole("button", { name, exact: true }).click();
   const go = (name) => page.getByRole("link", { name, exact: true }).click();
@@ -178,8 +179,10 @@ test("current health is independent of history and expires even with manual or o
   };
   let offline = false;
   let requests = 0;
+  let statsUnavailable = false;
   await page.route("**/api/**", route => {
     const url = new URL(route.request().url());
+    if (statsUnavailable && url.pathname === "/api/stats") return route.fulfill({ status: 503 });
     if (url.pathname === "/api/monitors") {
       requests++;
       assert.equal(url.search, "");
@@ -240,4 +243,15 @@ test("current health is independent of history and expires even with manual or o
   assert.equal(await badge.innerText(), "Stale");
   assert.equal(await page.locator(".sync").innerText(), syncedAt);
   await page.getByRole("button", { name: "API online" }).waitFor();
+  // A successful monitor read must remain visible when historical analytics fail.
+  statsUnavailable = true;
+  monitor.status = "DOWN";
+  monitor.lastCheck = { timestamp: responses.monitors.asOf, status: "DOWN", responseTime: 8 };
+  monitor.staleAt = new Date(now + 23000).toISOString();
+  await refresh();
+  await page.getByRole("button", { name: "Retry" }).waitFor();
+  assert.equal(await badge.innerText(), "Down");
+  assert.equal((await page.locator(".sync").innerText()).split("Last check")[0], syncedAt.split("Last check")[0]);
+  assert.notEqual(await page.locator(".sync").innerText(), syncedAt);
+  await page.getByText("Sync failed").waitFor();
 });

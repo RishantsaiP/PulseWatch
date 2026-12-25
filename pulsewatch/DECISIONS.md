@@ -1,12 +1,14 @@
 # Decisions
-- Phase 1 uses shared environment settings for the one approved target and the existing database interval. Restart both processes together after policy changes. Move to per-monitor configuration when supporting multiple targets. No schema or history rewrite is needed here.
+- Phase 2 stores policy in PostgreSQL for each monitor. Environment variables provide creation defaults. Use stable IDs for writes and histories because URLs can repeat. Retain archived rows to preserve foreign keys.
+- The loopback demo allowlist is enforced both on mutation and immediately before fetch. Only GET and HEAD are supported. HEAD has no body to validate.
+- Use one independent schedule per ID in one worker. Keep network calls outside database transactions. Check the configuration revision under the row lock before applying a result so late requests cannot undo changes. The open incident row determines recovery even when thresholds change.
 - Persist the binary check outcome. Calculate DEGRADED from successful latency and derive STALE, UNKNOWN and PAUSED at read time. Missing checks cannot advance or reset an incident streak. Treat freshness as evidence of recent observations, not a process heartbeat.
 - Use one server-issued time boundary for the dashboard's history requests. Keep the latest monitor lookup independent of range and sample limits. Expire browser snapshots even when polling stops.
 - Measure coverage by distinct UTC minute buckets per monitor. This answers how often a minute contained any observation without assuming a historical schedule or extending a check across a gap. Keep time-based availability null. Retain uptimePercentage only as a legacy alias of checkSuccessRate.
 - Accept any 2xx by default. For status-only checks measure time to headers and discard the body. JSON syntax validation is opt-in, bounded to 64 KiB, and includes reading and parsing in latency. Never follow redirects or copy response bodies or status text to logs, alerts or storage.
 - Keep React, TypeScript, Vite, Tailwind and Recharts in the existing npm package. Serve only the compiled frontend directory from Express so the dashboard and API share a loopback origin. Use hash navigation to preserve JSON 404 responses for unknown routes.
 - Apply time ranges in PostgreSQL so the 100-row history cap does not change the period statistics. The chart shows checks in sample order.
-- Notify Discord only after a stored incident changes state. In-memory checks during database outages cannot trigger duplicate alerts for the same transition. Webhook failures do not roll back monitoring data.
+- Notify Discord only after a stored incident changes state. Unsaved checks cannot trigger alerts. Webhook failures do not roll back monitoring data.
 - One root npm package keeps startup simple. Node 24 LTS runs the TypeScript source directly. Use tsc separately to check types.
 - Separate app and listener so tests can choose an unused port.
 - Start with a local target for repeatable exercises without API keys. The health route only shows that this process responds.

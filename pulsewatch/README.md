@@ -6,9 +6,47 @@ Open [the dashboard](http://127.0.0.1:3000/) with the local API running. The Ove
 
 **API online** means dashboard requests succeeded. The page heading shows the last successful dashboard sync and latest recorded monitoring check separately. Refresh retrieves saved data. Only the separate checker collects new measurements. The settings gear controls dashboard polling and time zone. With automatic polling enabled, the browser also verifies monitor status when a result expires.
 
+## Monitor management
+
+Apply [migration 005](backend/db/README.md#upgrade-to-phase-2) before using management. Open Monitors, choose Add Monitor, select a demo service and choose GET or HEAD. The development list includes JSON health, slow JSON (1500 ms), HTTP 503, empty HTTP 204 and plain text. Use matching PORT values for the API and checker, default 3000. The worker rejects every other URL, including extra query parameters. Production has no approved demo targets.
+
+Open a monitor row to see its configuration, statistics, checks and incidents. Pause preserves its history and failure streak. Resuming waits for a fresh observation. Editing the URL, method, expected status, validation or timeout clears the streak and invalidates the previous status. An already open incident stays open until a success. Archive hides a monitor and stops checks. Archiving does not fabricate a recovery. Its history remains available by ID.
+
+| Route | Result |
+|---|---|
+| GET /api/monitors | Non-archived monitors, approved destinations, defaults and server timestamp |
+| POST /api/monitors | Create with name and approved url, returns 201 |
+| GET /api/monitors/:id | One monitor with latest status |
+| PATCH /api/monitors/:id | Update selected settings, including `{"enabled":false}` to pause or `{"enabled":true}` to resume |
+| DELETE /api/monitors/:id | Archive with 204 |
+| GET /api/monitors/:id/checks | Latest checks for this ID |
+| GET /api/monitors/:id/incidents | Incident history for this ID |
+| GET /api/monitors/:id/stats | Full-window statistics for this ID |
+
+Creation and updates use application/json. Copy an exact URL from the destinations array. This example assumes the default development port.
+
+```json
+{
+  "name": "Text service",
+  "url": "http://127.0.0.1:3000/api/demo/text",
+  "method": "GET",
+  "intervalSeconds": 10,
+  "timeoutMs": 5000,
+  "expectedStatus": 200,
+  "failureThreshold": 3,
+  "latencyThresholdMs": 1000,
+  "validateJson": false,
+  "enabled": true
+}
+```
+
+Choose a positive integer interval in seconds, a failure threshold of 1–100 and a status of 200–599 or null for any 2xx. HEAD has no response body and cannot validate JSON. Invalid settings return 400. Missing IDs return 404. Archived monitors are hidden from detail and edits but retain history routes. Errors use a JSON error field.
+
+For an end-to-end test, prepare a separate local database named pulsewatch_test with migrations 001–005, grant the application login CONNECT to it, and set its connection variables in ignored `.env.test`. Use an unused PORT (default test port 3307). Run `npm run build` and `npm run test:services`. The suite starts and restarts Express, records real samples, runs Chrome and archives its fixtures. It refuses other database names and disables Discord. Use a dedicated test instance without another worker.
+
 ## Phase 1 monitoring behavior
 
-The checker and API read the following optional settings from the same ignored `.env`. Restart both after changing them. The checker continues to target only `http://127.0.0.1:3000/api/health`.
+The settings below supply defaults for newly created monitors. Restart the API after changing defaults. After migration 005, edit existing monitors in the dashboard.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -66,7 +104,7 @@ With the server running, import `examples/PulseWatch.postman_collection.json` in
 
 GET /api/stats summarizes all saved checks and counts incidents by start time. Stats, checks and incidents accept `?range=24h`, `7d`, `30d` or `all` (default) and an optional `asOf` UTC timestamp from the monitors response. Timing values are milliseconds across all attempts, including failures. With no checks, counts are zero and timings are null. History lists and CSV exports use up to the latest 100 rows across monitors. Chart points are spaced by check. Timestamps reveal gaps.
 
-GET /api/incidents?limit=10 lists incidents by newest start time. The limit defaults to 10 and accepts 1 through 100. OPEN incidents have null resolvedAt and durationSeconds. RESOLVED durations span the third failed check to the first recorded success, including any gap in monitoring.
+GET /api/incidents?limit=10 lists incidents by newest start time. The limit defaults to 10 and accepts 1 through 100. OPEN incidents have null resolvedAt and durationSeconds. RESOLVED durations span the failure that crosses the configured threshold to the first recorded success, including any gap in monitoring.
 
 GET /api/monitors lists registered targets, failure counts, policy settings, latest observation, current status and expiration timestamp. It ignores history ranges and never starts a check.
 
@@ -75,7 +113,7 @@ GET /api/checks returns the last 10 stored checks by descending completion time,
 ## Optional Discord alerts
 Create a webhook for a Discord text channel under Server Settings → Integrations → Webhooks. Paste its URL after `DISCORD_WEBHOOK_URL=` in your local `.env` beside package.json. Keep it private. Leave it blank to disable alerts. Restart the checker after changes.
 
-Run `npm.cmd run check` from this folder and look for “Discord alerts enabled”. For a live test, use a private test channel. Start with a healthy check, stop the local API for three failed checks and restart it. Expect one incident message and one recovery. This creates real database history and sends real messages. The regular test suite uses simulated requests only.
+Run `npm.cmd run check` from this folder and look for “Discord alerts enabled”. For a live test, use a private test channel. Start with a healthy check, stop the local API for three failed checks and restart it. Expect one incident message and one recovery. This creates real database history and sends real messages. Tests use isolated loopback requests and simulated webhooks.
 
 ## Run the health monitor
 The local database is configured. For a fresh installation, follow [database setup](backend/db/README.md) before running the checker. Run `npm run test:db` to exercise PostgreSQL with rolled-back test rows. The regular tests run without PostgreSQL.

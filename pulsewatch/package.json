@@ -1,0 +1,45 @@
+{
+  "name": "pulsewatch",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "ui": "vite --config frontend/vite.config.ts",
+    "build": "vite build --config frontend/vite.config.ts",
+    "test:ui": "npm run build && node --test frontend/tests/dashboard.test.mjs",
+    "dev": "node --env-file-if-exists=.env --watch backend/src/server.ts",
+    "start": "node --env-file-if-exists=.env backend/src/server.ts",
+    "check": "node --env-file=.env backend/src/checker.ts",
+    "test:db": "node --env-file=.env --test backend/tests/database.test.ts",
+    "typecheck": "tsc --noEmit && tsc -p frontend --noEmit",
+    "test": "node --test backend/tests/health.test.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/dm-sans": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/manrope": "^5.3.2",
+    "@fontsource-variable/newsreader": "^5.3.1",
+    "express": "^5.3.0",
+    "lucide-react": "^1.96.0",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "recharts": "^3.11.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "playwright-core": "^1.66.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.6"
+  }
+}

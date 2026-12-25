@@ -1,0 +1,6 @@
+# Local Postman workspace metadata. The portable collection lives in pulsewatch/examples.
+/.postman/
+/postman/globals/
+.env
+.env.*
+!.env.example

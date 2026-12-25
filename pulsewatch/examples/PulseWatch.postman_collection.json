@@ -1,0 +1,137 @@
+{
+  "info": {
+    "name": "PulseWatch Local",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Health",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:3000/api/health"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Health', function () {",
+              "  pm.response.to.have.status(200);",
+              "  pm.expect(pm.response.json().status).to.eql('ok');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Stats",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:3000/api/stats"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Stats', function () {",
+              "  pm.response.to.have.status(200);",
+              "  const stats = pm.response.json();",
+              "  pm.expect(stats.totalChecks).to.eql(stats.successfulChecks + stats.failedChecks);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Monitors",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:3000/api/monitors"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Monitors', function () {",
+              "  pm.response.to.have.status(200);",
+              "  pm.expect(pm.response.json().monitors).to.be.an('array');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Incidents",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:3000/api/incidents?limit=10"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Incidents', function () {",
+              "  pm.response.to.have.status(200);",
+              "  pm.expect(pm.response.json().incidents).to.be.an('array');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Latest two checks",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:3000/api/checks?limit=2"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Latest two checks', function () {",
+              "  pm.response.to.have.status(200);",
+              "  const rows = pm.response.json().checks;",
+              "  pm.expect(rows).to.be.an('array');",
+              "  pm.expect(rows.length).to.be.at.most(2);",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Invalid limit",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:3000/api/checks?limit=0"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Invalid limit', function () {",
+              "  pm.response.to.have.status(400);",
+              "  pm.expect(pm.response.json().error).to.include('limit');",
+              "});"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

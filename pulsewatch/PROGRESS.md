@@ -1,0 +1,34 @@
+# Health monitoring
+The health route, JSON 404 handler and one-time checker are implemented. Run npm run check from the package directory. The checker prints HTTP status, parsed JSON and elapsed milliseconds.
+
+Windows verification on Node 26.13.1 passed type checking, npm test (outside the sandbox after spawn EPERM) and a live check against port 3000 (HTTP 200). A closed loopback port and a simulated invalid JSON response each produced the expected message and exit code 1. The existing server stayed running.
+
+The checker now repeats five seconds after each check, uses a five-second timeout and distinguishes HTTP failures, timeouts, invalid JSON and connection errors. Successful checks log a typed CheckResult. Type checking and npm test passed, and a local Express run on a temporary port verified all five success fields.
+
+HTTP failures with valid JSON now log DOWN results. Type checking and npm test passed. Simulated 404, 500 and 503 responses verified all five fields, including the fallback for empty status text.
+
+checkHealth now returns Promise<CheckResult>. Type checking and both tests passed, including simulated success, HTTP failure, invalid JSON, timeout and connection failure. The monitor prints each result. No storage yet.
+
+The monitor counts consecutive failures in memory and resets on UP. Type checking and both tests passed. A separate simulation of DOWN, DOWN, DOWN, UP, DOWN produced counts of 1, 2, 3, 0, 1.
+
+The monitor reports one incident on the third consecutive failure and one recovery on the first subsequent success. Type checking and all three tests passed. The monitor test covers a short failure streak, two outages, continued scheduling and repeated successful checks.
+
+Local Windows setup includes PostgreSQL 18.7, psql and pgAdmin 4. The service starts automatically and listens only on localhost port 5432. A psql query verified the empty pulsewatch database. The pgAdmin desktop session has not been tested.
+
+Applied backend/db/001_create_monitors.sql to the local pulsewatch database. Verified defaults, positive intervals, URL presence and the name length limit on a temporary copy. The real table has zero rows. Type checking and all three tests passed.
+
+Applied backend/db/002_create_checks.sql locally after testing the foreign key, status, HTTP code limits, elapsed time and timestamp in a rolled-back transaction. Both tables are empty. Type checking and all three tests passed.
+
+Applied backend/db/003_create_incidents.sql locally. A rolled-back test verified opening and resolving an incident and rejecting early recovery, unknown monitors and missing reasons. No test rows remain. Type checking and all three application tests passed.
+
+Applied 004_enable_monitoring.sql and configured the limited application login locally. The checker now saves checks, failure counts, incidents and recoveries in PostgreSQL. Three live HTTP 200 checks were stored, including two consecutive scheduled checks. Type checking, all three regular tests and the rollback-based database test passed. The verification worker was stopped.
+
+Checks during database outages are logged only and not replayed. GET /api/checks reads stored history. GET /api/monitors lists registered targets. Added a root Windows launcher and fixed misleading startup output on busy ports. A live check closed the previous incident and reset the failure count.
+
+GET /api/incidents returns monitor names, status and recorded duration. GET /api/stats summarizes all stored checks. Verified type checking, nine tests, empty aggregate results and all six collection URLs over HTTP. Postman import and its scripts have not been tested in the app.
+
+Discord alerts are configured locally. Discord returned HTTP 200 and confirmed both labeled test messages for incident and recovery. No outage was induced or recorded for these messages. Type checking and 11 tests passed, including simulated rate limiting and network failure.
+
+The React dashboard is served at http://127.0.0.1:3000/ with Overview, Monitors, Incidents, Analytics and a settings dialog. It uses the real APIs and includes rolling date filters, check history, CSV export, charts, saved preferences and offline recovery. Desktop and mobile previews are in docs. Rebuild frontend/dist with npm run build after changing frontend files.
+
+Verified the build, both TypeScript projects, six regular tests, six PostgreSQL tests and one Chrome UI test. Inspected the live dashboard at desktop and phone widths. The worker was stopped during UI review, so records reflect past checks. Next milestone is deployment planning, including how to run the API and checker independently and protect the dashboard before exposing it externally.

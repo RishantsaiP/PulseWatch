@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { Pool } from "pg";
+import { recentIncidents, recordCheck } from "../src/database.ts";
+import { app } from "../src/app.ts";
+import { once } from "node:events";
+
+test("GET /api/stats returns numeric counts, check success percentage and latency", async (t) => {
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const response = await fetch(`http://127.0.0.1:${address.port}/api/stats`);
+  assert.equal(response.status, 200);
+  const stats = await response.json();
+  const { totalChecks, successfulChecks, failedChecks, uptimePercentage } = stats;
+  assert.ok([totalChecks, successfulChecks, failedChecks].every(Number.isSafeInteger));
+  assert.equal(totalChecks, successfulChecks + failedChecks);
+  if (totalChecks === 0) {
+    assert.equal(uptimePercentage, null);
+    assert.equal(stats.averageResponseTime, null);
+    assert.equal(stats.fastestResponse, null);
+    assert.equal(stats.slowestResponse, null);
+  } else {
+    assert.equal(uptimePercentage, Math.round(10000 * successfulChecks / totalChecks) / 100);
+    assert.ok([stats.fastestResponse, stats.averageResponseTime, stats.slowestResponse].every(Number.isFinite));
+    assert.ok(stats.fastestResponse <= stats.averageResponseTime);
+    assert.ok(stats.averageResponseTime <= stats.slowestResponse);
+  }
+});
+
+test("GET /api/monitors lists configured targets in ID order", async (t) => {
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const response = await fetch(`http://127.0.0.1:${address.port}/api/monitors`);
+  assert.equal(response.status, 200);
+  const pool = new Pool();
+  t.after(() => pool.end());
+  const { rows } = await pool.query("SELECT * FROM public.monitors ORDER BY id");
+  const { monitors } = await response.json();
+  assert.deepEqual(monitors, rows.map(row => ({
+    id: row.id, name: row.name, url: row.url,
+    intervalSeconds: row.interval_seconds,
+    consecutiveFailures: row.consecutive_failures,
+    createdAt: row.created_at.toISOString()
+  })));
+});
+
+test("the dashboard accepts its time windows and counts incidents", async (t) => {
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const api = `http://127.0.0.1:${address.port}/api`;
+  for (const [range, days] of [["24h", 1], ["7d", 7], ["30d", 30]] as const) {
+    const cutoff = Date.now() - days * 86400000;
+    const [summary, history, events] = await Promise.all(
+      ["stats", "checks", "incidents"].map(path => fetch(`${api}/${path}?range=${range}`))
+    );
+    for (const response of [summary, history, events]) assert.equal(response.status, 200);
+    const stats = await summary.json();
+    assert.ok(Number.isInteger(stats.incidentCount) && stats.incidentCount >= 0);
+    for (const row of (await history.json()).checks) assert.ok(Date.parse(row.timestamp) >= cutoff);
+    for (const row of (await events.json()).incidents) assert.ok(Date.parse(row.startedAt) >= cutoff);
+  }
+});
+
+test("GET /api/checks returns recent rows in descending ID order", async (t) => {
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const url = `http://127.0.0.1:${address.port}/api/checks`;
+  const pool = new Pool();
+  t.after(() => pool.end());
+  for (const limit of [10, 2]) {
+    const response = await fetch(limit === 10 ? url : url + "?limit=2");
+    assert.equal(response.status, 200);
+    const { checks } = await response.json();
+    // The worker may insert another row between the HTTP request and this query.
+    const expected = await pool.query(
+      "SELECT id FROM public.checks WHERE $1::bigint IS NULL OR id <= $1 ORDER BY id DESC LIMIT $2",
+      [checks[0]?.id ?? null, limit]
+    );
+    assert.deepEqual(checks.map((row: { id: string }) => row.id), expected.rows.map(row => row.id));
+  }
+});
+
+test("GET /api/incidents limits history and rejects invalid limits", async (t) => {
+  const server = app.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const url = `http://127.0.0.1:${address.port}/api/incidents`;
+  const response = await fetch(url + "?limit=1");
+  assert.equal(response.status, 200);
+  const { incidents } = await response.json();
+  assert.ok(Array.isArray(incidents) && incidents.length <= 1);
+  assert.equal((await fetch(url + "?limit=0")).status, 400);
+});
+
+test("PostgreSQL stores checks and one incident through recovery", async () => {
+  const pool = new Pool({ connectionTimeoutMillis: 3000 });
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const initial = await client.query("SELECT count(*)::int AS total FROM public.checks");
+    const states = [];
+    const statuses = ["UP", "DOWN", "DOWN", "DOWN", "DOWN", "UP", "UP"] as const;
+    const start = Date.now();
+    for (const [i, status] of statuses.entries()) {
+      states.push(await recordCheck(client, {
+        status,
+        statusCode: status === "UP" ? 200 : null,
+        responseTime: 12.5,
+        timestamp: new Date(start + i * 5000).toISOString(),
+        error: status === "UP" ? null : "Test server didn't respond"
+      }));
+      if (i === 3 || i === 5) {
+        const [incident] = await recentIncidents(1, null, client);
+        assert.equal(incident.reason, "Test server didn't respond");
+        assert.ok(incident.monitorName);
+        assert.equal(incident.status, i === 3 ? "OPEN" : "RESOLVED");
+        assert.equal(incident.durationSeconds, i === 3 ? null : 10);
+      }
+    }
+    assert.deepEqual(states.map(s => s.failures), [0, 1, 2, 3, 4, 0, 0]);
+    const checks = await client.query("SELECT count(*)::int AS total FROM public.checks");
+    assert.equal(checks.rows[0].total, initial.rows[0].total + statuses.length);
+    const incidents = await client.query(
+      "SELECT reason, resolved_at FROM public.incidents WHERE started_at = $1",
+      [new Date(start + 15000)]
+    );
+    assert.equal(incidents.rowCount, 1);
+    assert.equal(incidents.rows[0].reason, "Test server didn't respond");
+    assert.equal(incidents.rows[0].resolved_at.getTime(), start + 25000);
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+    await pool.end();
+  }
+});

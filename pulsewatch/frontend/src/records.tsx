@@ -1,16 +1,19 @@
 import { useState, type ReactNode } from "react";
 import { ArrowRight, ArrowUpRight, ChevronRight, Download, Globe, Search } from "lucide-react";
-import { duration, format, type Dashboard, type Check, type Clock, type Incident } from "./data";
+import { duration, format, period, type Dashboard, type Check, type Clock, type Incident } from "./data";
 import { Badge, Dialog, Empty, Pager, Select } from "./ui";
 import { Latency } from "./charts";
 
 type Props = { data: Dashboard; clock: Clock; summary?: boolean };
 const pageSize = 10;
 
-function Heading({ children, action }: { children: ReactNode; action?: ReactNode }) {
+function Heading({ children, action, caption }: { children: ReactNode; action?: ReactNode; caption: string }) {
   return (
     <div className="section-head between">
-      <h2>{children}</h2>
+      <div>
+        <h2>{children}</h2>
+        <p className="period">{caption}</p>
+      </div>
       {action}
     </div>
   );
@@ -56,6 +59,7 @@ export function Monitors({ data, clock, summary }: Props) {
   return (
     <section className="panel records">
       <Heading
+        caption={`Current status · Check history · ${period(data.range)}`}
         action={
           summary ? (
             <ViewAll page="monitors" />
@@ -77,14 +81,14 @@ export function Monitors({ data, clock, summary }: Props) {
       </Heading>
       <div className="row monitor-row labels eyebrow">
         <span>Monitor</span>
-        <span>Last status</span>
+        <span>Current</span>
         <span className="history-label">Check history</span>
-        <span>Response</span>
+        <span>Latency</span>
         <span>Last checked</span>
       </div>
       {monitors.slice(0, summary ? 4 : undefined).map((m) => {
         const checks = data.checks.filter((c) => c.monitorId === m.id);
-        const last = checks[0];
+        const last = m.lastCheck;
         return (
           <button className="row monitor-row clickable" key={m.id} onClick={() => setSelected(m.id)}>
             <span className="identity">
@@ -96,7 +100,7 @@ export function Monitors({ data, clock, summary }: Props) {
                 <span className="minor truncate">{m.url}</span>
               </span>
             </span>
-            <Badge value={last?.status ?? "UNKNOWN"} />
+            <Badge value={m.status} />
             <History rows={checks} clock={clock} />
             <span className="mono response-cell">{last ? format(last.responseTime) + " ms" : "—"}</span>
             <span className="muted checked-cell">{last ? clock(last.timestamp, true) : "No checks"}</span>
@@ -110,6 +114,10 @@ export function Monitors({ data, clock, summary }: Props) {
       {monitor && (
         <Dialog title={monitor.name} close={() => setSelected(undefined)} wide>
           <div className="address mono">{monitor.url}</div>
+          <div className="between mt-4">
+            <Badge value={monitor.status} />
+            <span className="note">Last check {monitor.lastCheck ? clock(monitor.lastCheck.timestamp, true) : "never"}</span>
+          </div>
           <dl className="facts">
             <div>
               <dt>Check interval</dt>
@@ -123,8 +131,20 @@ export function Monitors({ data, clock, summary }: Props) {
               <dt>Registered</dt>
               <dd>{clock(monitor.createdAt, true)}</dd>
             </div>
+            <div>
+              <dt>Request timeout</dt>
+              <dd>{format(monitor.timeoutMs)} ms</dd>
+            </div>
+            <div>
+              <dt>Degraded above</dt>
+              <dd>{format(monitor.latencyThresholdMs)} ms</dd>
+            </div>
+            <div>
+              <dt>Expected HTTP</dt>
+              <dd>{monitor.expectedStatus ?? "2xx"}{monitor.validateJson && " + JSON"}</dd>
+            </div>
           </dl>
-          <CheckHistory checks={detailChecks} clock={clock} />
+          <CheckHistory checks={detailChecks} range={data.range} clock={clock} />
         </Dialog>
       )}
     </section>
@@ -141,6 +161,7 @@ export function Incidents({ data, clock, summary }: Props) {
   return (
     <section className="panel records">
       <Heading
+        caption={`Opened · ${period(data.range)}`}
         action={
           summary ? (
             <ViewAll page="incidents" />
@@ -227,7 +248,7 @@ function downloadChecks(checks: Check[]) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function CheckHistory({ checks, clock }: { checks: Check[]; clock: Clock }) {
+export function CheckHistory({ checks, range, clock }: { checks: Check[]; range: string; clock: Clock }) {
   const [filter, setFilter] = useState("all");
   const [page, setPage] = useState(0);
   const rows = checks.filter((c) => filter === "all" || c.status === filter);
@@ -235,6 +256,7 @@ export function CheckHistory({ checks, clock }: { checks: Check[]; clock: Clock 
   return (
     <section className="panel records check-history">
       <Heading
+        caption={period(range) + " · Latest 100 across monitors"}
         action={
           <div className="flex gap-2">
             <Select
@@ -283,6 +305,29 @@ export function Analytics({ data, clock }: Props) {
   const { stats } = data;
   return (
     <>
+      <section className="panel measurement">
+        <h2>Monitoring coverage <span className="period">· {period(data.range)}</span></h2>
+        <dl className="facts">
+          <div>
+            <dt>Check Success Rate</dt>
+            <dd>{format(stats.checkSuccessRate)}{stats.checkSuccessRate !== null && "%"}</dd>
+          </div>
+          <div>
+            <dt>Minutes sampled</dt>
+            <dd>{format(stats.coveragePercentage)}{stats.coveragePercentage !== null && "%"}</dd>
+          </div>
+          <div>
+            <dt>Unobserved minutes</dt>
+            <dd>{format(stats.unobservedMinutes)}</dd>
+          </div>
+        </dl>
+        <p className="note">
+          {format(stats.successfulChecks)} of {format(stats.totalChecks)} checks passed.{" "}
+          {format(stats.observedMinutes)} of {format(stats.monitorMinutes)} monitor-minutes had at least one check.
+          Each minute counts once per monitor, starting at registration or the start of this range.
+          Gaps are unobserved. Time-based availability can’t be determined from these checks.
+        </p>
+      </section>
       <dl className="panel facts overview-facts">
         {(
           [
@@ -294,13 +339,14 @@ export function Analytics({ data, clock }: Props) {
           <div key={name}>
             <dt>{name}</dt>
             <dd>
-              {format(value)} <small>ms</small>
+              {format(value)} {value !== null && <small>ms</small>}
             </dd>
+            <dd className="period">{period(data.range)}</dd>
           </div>
         ))}
       </dl>
-      <Latency checks={data.checks} clock={clock} />
-      <CheckHistory checks={data.checks} clock={clock} />
+      <Latency data={data} clock={clock} />
+      <CheckHistory checks={data.checks} range={data.range} clock={clock} />
     </>
   );
 }

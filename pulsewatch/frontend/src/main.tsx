@@ -13,7 +13,7 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
-import { duration, makeClock, ranges, speeds, useDashboard, usePreference } from "./data";
+import { makeClock, ranges, speeds, useDashboard, usePreference } from "./data";
 import { Dialog, Select } from "./ui";
 import { Breakdown, Latency, Metrics } from "./charts";
 import { Analytics, Incidents, Monitors } from "./records";
@@ -64,11 +64,9 @@ function DashboardApp() {
   const [settings, setSettings] = useState(false);
   const [menu, setMenu] = useState(false);
   const [spinning, setSpinning] = useState(false);
-  const { data, error, busy, refresh } = useDashboard(range, Number(speed));
+  const { data, error, busy, refresh, lastSync, lastCheck, stale, unknown } = useDashboard(range, Number(speed));
   const clock = useMemo(() => makeClock(zone === "utc"), [zone]);
-  const last = data?.checks[0];
-  const age = data && last ? (data.synced - Date.parse(last.timestamp)) / 1000 : 0;
-  const status = error ? "Offline" : speed === "0" ? "Manual" : data ? "Live" : "Syncing";
+  const status = error ? "API offline" : !lastSync ? "Syncing" : speed === "0" ? "Manual" : "API online";
   useEffect(() => {
     function navigate() {
       setPage(currentPage());
@@ -156,17 +154,13 @@ function DashboardApp() {
                 <span>.</span>
               </h1>
               <p className="sync" role="status">
-                {data
-                  ? "Synced " + clock(data.synced) + (zone === "utc" ? " UTC" : "")
+                {lastSync
+                  ? "Dashboard synced " + clock(lastSync, true)
                   : error
                     ? "Update unavailable"
                     : "Loading dashboard…"}
-                {age > 30 && (
-                  <span title="The dashboard is connected. Check whether the monitoring worker is running.">
-                    {" "}
-                    · Last check {duration(age)} ago
-                  </span>
-                )}
+                {lastSync && <span>Last check {lastCheck ? clock(lastCheck, true) : "never"}</span>}
+                {zone === "utc" && " UTC"}
               </p>
             </div>
             <div className="actions flex items-center gap-3">
@@ -201,14 +195,24 @@ function DashboardApp() {
               <button onClick={refresh}>Retry</button>
             </div>
           )}
+          {(stale || unknown) && (
+            <div className="notice" role="alert">
+              <TriangleAlert size={19} />
+              <span>
+                <strong>Monitoring worker may be inactive.</strong>{" "}
+                {stale ? "The latest check has expired." : "Waiting for the first check."}{" "}
+                {error || speed === "0" ? "Refresh to verify monitoring." : "Check that the worker is running."}
+              </span>
+            </div>
+          )}
           {data ? (
             <div key={page} className="content">
               {page === "overview" && (
                 <>
                   <Metrics data={data} />
                   <div className="visuals">
-                    <Latency checks={data.checks} clock={clock} />
-                    <Breakdown stats={data.stats} />
+                    <Latency data={data} clock={clock} />
+                    <Breakdown data={data} />
                   </div>
                   <Monitors data={data} clock={clock} summary />
                   <Incidents data={data} clock={clock} summary />
@@ -217,7 +221,7 @@ function DashboardApp() {
               {page === "monitors" && (
                 <>
                   <Monitors data={data} clock={clock} />
-                  <Latency checks={data.checks} clock={clock} />
+                  <Latency data={data} clock={clock} />
                 </>
               )}
               {page === "incidents" && <Incidents data={data} clock={clock} />}

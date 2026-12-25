@@ -123,9 +123,9 @@ export function Dialog({
 export function Badge({ value }: { value: string }) {
   const tone = ["UP", "RESOLVED"].includes(value)
     ? "positive"
-    : value === "UNKNOWN"
+    : ["UNKNOWN", "PAUSED"].includes(value)
       ? "quiet"
-      : "negative";
+      : ["DEGRADED", "STALE"].includes(value) ? "caution" : "negative";
   return (
     <span className={"badge " + tone}>
       <i className="dot" />

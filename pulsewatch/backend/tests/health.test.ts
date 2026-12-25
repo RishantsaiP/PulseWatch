@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -7,6 +8,7 @@ import { app } from "../src/app.ts";
 import { checkHealth, monitor } from "../src/checker.ts";
 import { discordWebhook } from "../src/discord.ts";
 import { nextState } from "../src/database.ts";
+import { freshness, policy, readPolicy } from "../src/monitoring.ts";
 
 test("Discord is optional and rejects unrelated destinations without logging secrets", (t) => {
   const warnings = t.mock.method(console, "warn", () => {});
@@ -96,6 +98,10 @@ test("health endpoint and unknown routes", async (t) => {
     const invalid = await fetch(base + "/api/" + route + "?range=invalid");
     assert.equal(invalid.status, 400);
     assert.match((await invalid.json()).error, /range/);
+    for (const asOf of ["bad", "2999-01-01T00:00:00.000Z", "1&asOf=2"]) {
+      const invalidTime = await fetch(`${base}/api/${route}?asOf=${asOf}`);
+      assert.equal(invalidTime.status, 400);
+    }
   }
   for (const query of ["0", "-1", "101", "1.5", "abc", "", "1&limit=2"]) {
     const invalid = await fetch(base + "/api/checks?limit=" + query);
@@ -148,7 +154,7 @@ test("checkHealth returns a result for HTTP and request failures", async (t) => 
       if (outcome instanceof Response) return outcome;
       throw outcome;
     });
-    const result = await checkHealth();
+    const result = await checkHealth({ validateJson: true });
     t.mock.restoreAll();
     assert.equal(result.status, error === null ? "UP" : "DOWN");
     assert.equal(result.statusCode, statusCode);
@@ -156,4 +162,126 @@ test("checkHealth returns a result for HTTP and request failures", async (t) => 
     assert.ok(result.responseTime >= 0);
     assert.equal(new Date(result.timestamp).toISOString(), result.timestamp);
   }
+});
+
+test("freshness uses completion, interval and timeout, with pause and expiry taking precedence", () => {
+  const config = { ...readPolicy({}), timeoutMs: 2000, latencyThresholdMs: 90 };
+  const last = { status: "UP" as const, timestamp: new Date(1000), responseTime: 90 };
+  const down = { ...last, status: "DOWN" as const };
+  const slow = { ...last, responseTime: 91 };
+  assert.equal(freshness(null, 5, config, 1000).status, "UNKNOWN");
+  assert.equal(freshness(last, 5, config, 999).status, "UNKNOWN");
+  assert.equal(freshness(last, 5, config, 8999).status, "UP");
+  assert.equal(freshness(slow, 5, config, 8999).status, "DEGRADED");
+  assert.equal(freshness(down, 5, config, 8999).status, "DOWN");
+  for (const sample of [last, slow, down]) {
+    assert.equal(freshness(sample, 5, config, 9000).status, "STALE");
+    assert.equal(freshness(sample, 5, { ...config, paused: true }, 9000).status, "PAUSED");
+  }
+  assert.equal(freshness(last, 6, config, 9000).status, "UP");
+  assert.equal(freshness(last, 5, { ...config, timeoutMs: 3000 }, 9000).status, "UP");
+  assert.equal(nextState(3, slow.status).recovered, true);
+});
+
+test("monitor settings are explicit and reject invalid input", () => {
+  assert.deepEqual(readPolicy({
+    MONITOR_EXPECTED_STATUS: "204", MONITOR_TIMEOUT_MS: "900", MONITOR_LATENCY_THRESHOLD_MS: "50",
+    MONITOR_VALIDATE_JSON: "true", MONITOR_PAUSED: "true"
+  }), { expectedStatus: 204, timeoutMs: 900, latencyThresholdMs: 50, validateJson: true, paused: true });
+  assert.throws(() => readPolicy({ MONITOR_TIMEOUT_MS: "-2" }));
+  assert.throws(() => readPolicy({ MONITOR_LATENCY_THRESHOLD_MS: "0" }));
+  assert.throws(() => readPolicy({ MONITOR_EXPECTED_STATUS: "600" }));
+  assert.throws(() => readPolicy({ MONITOR_VALIDATE_JSON: "maybe" }));
+});
+
+test("status-only checks accept empty, text, HTML and JSON without reading or logging bodies", async (t) => {
+  const logs = t.mock.method(console, "log", () => {});
+  let response = new Response();
+  t.mock.method(globalThis, "fetch", async () => response);
+  for (const body of [null, "private", "<p>private</p>", '{"token":"private"}']) {
+    response = new Response(body, { status: body === null ? 204 : 200 });
+    const result = await checkHealth();
+    assert.equal(result.status, "UP");
+    assert.doesNotMatch(JSON.stringify(result), /private/);
+  }
+  let cancelled = false;
+  response = new Response(new ReadableStream({ cancel() { cancelled = true; } }));
+  assert.equal((await checkHealth()).status, "UP");
+  assert.ok(cancelled);
+  response = new Response(null, { status: 204 });
+  assert.equal((await checkHealth({ expectedStatus: 200 })).error, "HTTP 204");
+  response = new Response(null, { status: 204 });
+  assert.equal((await checkHealth({ expectedStatus: 204 })).status, "UP");
+  response = new Response(null, { status: 204 });
+  assert.equal((await checkHealth({ validateJson: true })).status, "DOWN");
+  response = new Response("private", { status: 500, statusText: "private" });
+  assert.equal((await checkHealth({ validateJson: true })).error, "HTTP 500");
+  assert.equal(logs.mock.callCount(), 0);
+});
+
+test("JSON validation limits streamed bytes and never returns the response body", async (t) => {
+  const encoder = new TextEncoder();
+  let cancelled = false;
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode('"' + "a".repeat(65534)));
+      controller.enqueue(encoder.encode('b"'));
+    },
+    cancel() { cancelled = true; }
+  });
+  let response = new Response(stream);
+  t.mock.method(globalThis, "fetch", async () => response);
+  assert.equal((await checkHealth({ validateJson: true })).error, "JSON response exceeds 64 KiB");
+  assert.ok(cancelled);
+  response = Response.json({ token: "private" });
+  const valid = await checkHealth({ validateJson: true });
+  assert.equal(valid.status, "UP");
+  assert.doesNotMatch(JSON.stringify(valid), /private/);
+});
+
+test("the configured timeout covers both headers and JSON streaming", async (t) => {
+  const server = createServer((req, res) => {
+    if (req.url === "/body") res.write("{");
+  }).listen(0, "127.0.0.1");
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const realFetch = fetch;
+  let path = "/headers";
+  t.mock.method(globalThis, "fetch", (_url: string, options: RequestInit) =>
+    realFetch(`http://127.0.0.1:${address.port}${path}`, options));
+  for (const code of [null, 200]) {
+    const result = await checkHealth({ timeoutMs: 200, validateJson: true });
+    assert.equal(result.statusCode, code);
+    assert.equal(result.error, "Request timed out");
+    path = "/body";
+  }
+});
+
+test("a failed request and unavailable storage do not stop the next cycle or set an exit code", async (t) => {
+  const exitCode = process.exitCode;
+  const timer = t.mock.method(globalThis, "setTimeout", () => {});
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "error", () => {});
+  const request = t.mock.method(globalThis, "fetch", async () => { throw new TypeError("offline"); });
+  const results: string[] = [];
+  await monitor(async result => {
+    results.push(result.status);
+    if (results.length === 1) throw new Error("DB offline");
+    return nextState(1, result.status);
+  }, undefined, async () => 13);
+  assert.equal(timer.mock.calls[0].arguments[1], 13000);
+  request.mock.mockImplementation(async () => new Response("ok"));
+  const next = timer.mock.calls[0].arguments[0];
+  assert.ok(next);
+  await next();
+  assert.deepEqual(results, ["DOWN", "UP"]);
+  assert.equal(timer.mock.callCount(), 2);
+  assert.equal(process.exitCode, exitCode);
+  const paused = policy.paused;
+  t.after(() => { policy.paused = paused; });
+  policy.paused = true;
+  await monitor();
+  assert.equal(request.mock.callCount(), 2);
 });

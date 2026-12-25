@@ -20,7 +20,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { format, type Check, type Clock, type Dashboard, type Stats } from "./data";
+import { format, period, type Check, type Clock, type Dashboard } from "./data";
 import { Dialog, Empty, Select } from "./ui";
 
 function Spark({ values, bars = false }: { values: number[]; bars?: boolean }) {
@@ -74,6 +74,7 @@ function Spark({ values, bars = false }: { values: number[]; bars?: boolean }) {
 
 function Metric({
   title,
+  range,
   icon: Icon,
   value,
   unit,
@@ -83,6 +84,7 @@ function Metric({
   bars,
 }: {
   title: string;
+  range: string;
   icon: LucideIcon;
   value: number | null;
   unit?: string;
@@ -104,6 +106,7 @@ function Metric({
         </strong>
         <Spark values={values} bars={bars} />
       </div>
+      <p className="period">{period(range)}</p>
     </article>
   );
 }
@@ -111,66 +114,59 @@ function Metric({
 export function Metrics({ data }: { data: Dashboard }) {
   const { stats, checks, incidents } = data;
   const samples = checks.slice(0, 32).reverse();
-  const availability = samples.map((_, i) => {
+  const success = samples.map((_, i) => {
     const window = samples.slice(Math.max(i - 4, 0), i + 1);
     return window.filter((c) => c.status === "UP").length / window.length;
   });
   const volume = samples.slice(-21).map((_, i, recent) => stats.totalChecks - recent.length + i + 1);
-  const outages = checks
-    .slice(0, 50)
-    .reverse()
-    .map((c) =>
-      incidents.some(
-        (i) =>
-          i.monitorId === c.monitorId &&
-          i.startedAt <= c.timestamp &&
-          (!i.resolvedAt || c.timestamp < i.resolvedAt),
-      )
-        ? 1
-        : 0,
-    );
+  const openings = samples.map(c => incidents.filter(i => i.startedAt === c.timestamp && i.monitorId === c.monitorId).length);
   return (
     <section className="metrics" aria-label="Statistics">
       <Metric
-        title="Uptime"
+        title="Check Success Rate"
+        range={data.range}
         icon={Gauge}
-        value={stats.uptimePercentage}
+        value={stats.checkSuccessRate}
         unit="%"
         color="green"
-        values={availability}
-        hint="Share of successful checks · line shows the recent rolling success rate"
+        values={success}
+        hint="Successful checks ÷ saved checks. The line shows rolling success over up to five checks in the latest 32 samples."
       />
       <Metric
         title="Avg. response"
+        range={data.range}
         icon={Clock3}
         value={stats.averageResponseTime}
         unit="ms"
         color="purple"
         values={samples.slice(-20).map((c) => c.responseTime)}
-        hint="Average time for all attempts · line shows recent response times"
+        hint="Average time for all attempts · line shows the latest 20 attempts"
       />
       <Metric
         title="Total checks"
+        range={data.range}
         icon={CircleCheck}
         value={stats.totalChecks}
         color="blue"
         values={volume}
         bars
-        hint="Saved checks · bars show the running total"
+        hint="Saved checks · bars show the running count for the latest 21 attempts"
       />
       <Metric
         title="Incidents"
+        range={data.range}
         icon={TriangleAlert}
         value={stats.incidentCount}
         color="orange"
-        values={outages}
-        hint="Incidents opened in the selected period · line shows recent incident activity"
+        values={openings}
+        hint="Incidents opened in this period · line marks openings at the latest 32 checks"
       />
     </section>
   );
 }
 
-export function Breakdown({ stats }: { stats: Stats }) {
+export function Breakdown({ data }: { data: Dashboard }) {
+  const { stats } = data;
   const { totalChecks, successfulChecks, failedChecks } = stats;
   const [highlight, setHighlight] = useState<number | null>(null);
   const values = [successfulChecks, failedChecks];
@@ -179,7 +175,7 @@ export function Breakdown({ stats }: { stats: Stats }) {
   const gap = Math.min(1.15, parts[0] / 2, parts[1] / 2);
   return (
     <article className="panel breakdown">
-      <h2>Check breakdown</h2>
+      <h2>Check breakdown <span className="period">· {period(data.range)}</span></h2>
       <div className="ring">
         <svg viewBox="-108 -108 216 216" aria-hidden="true">
           <circle
@@ -247,6 +243,8 @@ const limits = {
 function Plot({ samples, bars, clock }: { samples: Check[]; bars: boolean; clock: Clock }) {
   const id = useId();
   if (!samples.length) return <Empty>No checks in this period</Empty>;
+  const includeDay = clock(samples[0].timestamp, true).split(",")[0] !==
+    clock(samples[samples.length - 1].timestamp, true).split(",")[0];
   const max = Math.max(...samples.map((c) => c.responseTime), 1);
   const base = 10 ** Math.floor(Math.log10(max / 4));
   const step = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((n) => n * base >= max / 4)! * base;
@@ -269,7 +267,7 @@ function Plot({ samples, bars, clock }: { samples: Check[]; bars: boolean; clock
             tickMargin={14}
             minTickGap={34}
             interval="preserveStartEnd"
-            tickFormatter={(date) => clock(date)}
+            tickFormatter={(date) => clock(date, includeDay)}
             tick={{ fill: "var(--dim)", fontSize: 11 }}
           />
           <YAxis
@@ -333,11 +331,14 @@ function Plot({ samples, bars, clock }: { samples: Check[]; bars: boolean; clock
   );
 }
 
-export function Latency({ checks, clock }: { checks: Check[]; clock: Clock }) {
+export function Latency({ data, clock }: { data: Dashboard; clock: Clock }) {
   const [limit, setLimit] = useState("20");
   const [bars, setBars] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const samples = checks.slice(0, Number(limit)).reverse();
+  const samples = data.checks.slice(0, Number(limit)).reverse();
+  const caption = <p className="period">
+    {period(data.range)} · Latest {samples.length} of {format(data.stats.totalChecks)} checks · Spaced by check
+  </p>;
   const controls = (
     <div className="flex items-center gap-2">
       <Select compact label="Chart history" value={limit} options={limits} change={setLimit} />
@@ -361,6 +362,7 @@ export function Latency({ checks, clock }: { checks: Check[]; clock: Clock }) {
           </button>
         </div>
       </div>
+      {caption}
       <Plot samples={samples} bars={bars} clock={clock} />
       {expanded && (
         <Dialog wide title="Response time" close={() => setExpanded(false)}>
@@ -368,6 +370,7 @@ export function Latency({ checks, clock }: { checks: Check[]; clock: Clock }) {
             <Activity className="positive" />
             {controls}
           </div>
+          {caption}
           <Plot samples={samples} bars={bars} clock={clock} />
         </Dialog>
       )}

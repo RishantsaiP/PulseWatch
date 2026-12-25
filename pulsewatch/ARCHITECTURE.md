@@ -1,23 +1,23 @@
-# Current request flow
-Express serves the Vite build in frontend/dist at the root. React uses hash navigation for Overview, Monitors, Incidents and Analytics. Settings is a dialog. The UI requests monitors, stats, incidents and checks concurrently from the same origin. Vite proxies /api during development. Browser preferences stay in local storage. No database credentials or webhook URLs are sent to the frontend.
+# PulseWatch architecture
 
-Stats, checks and incidents accept rolling 24-hour, 7-day and 30-day windows, defaulting to all time. Summary counts use the full window. Visualizations and CSV exports use up to the 100 latest checks. Client refreshes do not invoke the worker.
+## HTTP and dashboard
 
-After PostgreSQL commits an incident or recovery, the worker optionally sends a Discord webhook POST. The worker waits up to five seconds for confirmation before scheduling its next check. Delivery errors produce a warning and are not retried. Alerts are disabled without a valid webhook.
-GET /api/stats reads all saved checks in one aggregate query. Success percentage is check-based. Monitoring gaps contribute no samples. Timing statistics include failed attempts.
+The npm server scripts load the ignored .env and run backend/src/server.ts. Express listens on loopback. backend/src/app.ts serves the Vite build from frontend/dist, returns HTTP 200 with a small JSON response at GET /api/health and uses a JSON 404 fallback. Health is process liveness only. Vite proxies /api during development. React uses hash navigation and browser-local preferences.
 
-GET /api/incidents joins incidents to monitors by monitor_id for the current monitor name. PostgreSQL derives status and elapsed seconds from the incident timestamps. Both history routes share the same limit validation.
+GET /api/monitors uses LEFT JOIN LATERAL to look up each monitor's newest completed check by checked_at and ID, including monitors without checks. It returns a server timestamp (asOf), policy settings, lastCheck, current status and staleAt. Neither the analytics window nor the history limit affects this lookup. A paused worker reports PAUSED. No observation gives UNKNOWN. An expired result gives STALE before considering the recorded outcome. A fresh failure is DOWN. A successful check above the latency threshold is DEGRADED, otherwise UP.
 
-GET /api/monitors returns configured targets in ID order, including the failure count saved by the worker. The route is read-only. Server startup reports success only after the listening event.
+After reading monitors, the browser sends the same asOf to stats, checks and incidents in parallel. Each server query uses the same rolling range ending at that instant. These reads share a cutoff but run in separate transactions. A successful full refresh advances the dashboard sync timestamp. Freshness can expire locally during manual mode or API failure. Automatic mode rechecks just the monitors at expiry. The health of the worker is inferred from the recorded samples. Requests from the dashboard never trigger checks.
 
-GET /api/checks reads recent PostgreSQL rows through recentChecks(). Express validates the optional limit and returns a checks array with the newest IDs first. This route never triggers a check. The server loads the local .env file through the npm start and dev scripts.
+GET /api/stats aggregates the full window. Check success = successful checks / total checks. The coverage denominator sums the number of UTC calendar minutes touched by each registered monitor's window, from max(registration, range start) through asOf. The numerator counts distinct (monitor, minute) pairs with a recorded attempt. No samples means null check success and zero observed minutes. No eligible minutes means null coverage. Unobserved minutes are the difference. Coverage is a sampling statistic. No time-based availability is inferred. All stored attempts contribute to latency metrics.
 
-The checker uses the fixed loopback endpoint and refuses redirects. The pg connection pool uses the application role configured in the ignored .env file. Each save locks the monitor row and records a check, updates its consecutive failure count and applies any incident change in a single transaction.
+GET /api/checks and GET /api/incidents accept a limit of 1 to 100, default 10. The dashboard fetches up to 100 rows from each. Charts and exports use this selection. Checks are ordered by completion time then ID. Incidents are counted by start time. Recovery after the cutoff is hidden in that view. Incident duration includes any monitoring gap between recorded opening and recovery.
 
-Failure three opens an incident. The first subsequent success sets resolved_at and resets the count. If PostgreSQL is unavailable the checker warns and continues in memory. Unsaved checks are not replayed. The next successful transaction uses the last stored count.
+## Worker and incidents
 
-checkHealth() returns a Promise<CheckResult>. Caught errors produce DOWN results with the received HTTP status or null if no headers arrived. Running checker.ts directly starts monitor(), which awaits each result and prints it. Tests import checkHealth without starting the loop.
+Running checker.ts directly starts a non-overlapping loop. Each cycle reads interval_seconds from PostgreSQL for the fixed local URL. If the read fails, it falls back to five seconds. The loop schedules its next cycle in finally, after recording and optional alert delivery. A paused worker skips checks. The API and worker load the same environment policy at startup.
 
-The browser sends GET /api/health to the loopback listener in backend/src/server.ts. Express matches the route in backend/src/app.ts and sends JSON with HTTP 200. Unmatched paths reach the final JSON 404 handler. The integration test starts its own listener on a free port.
+checkHealth uses a GET with manual redirect handling and an abort deadline. It compares the exact expected status or accepts any 2xx. Unless JSON validation is enabled, the response stream is cancelled at headers. Validation reads at most 64 KiB into the decoder, stops on excess and requires valid JSON. The result contains elapsed time, completion timestamp, UP or DOWN, a generic error and the HTTP code if available.
 
-The standalone client in backend/src/checker.ts sends a GET to http://127.0.0.1:3000/api/health with a five-second timeout. It measures elapsed time from just before fetch through JSON parsing. For valid JSON responses, it logs an UP result for HTTP 2xx and a DOWN result for other statuses. The next check starts five seconds after the previous check finishes.
+The pg pool uses the limited application role. A transaction locks the monitor row, saves the check, updates its failure count and applies any incident transition. Failure three opens one incident. The next successful check, including a slow success, resolves it. A partial unique index prevents duplicate open incidents. Missing observations produce no synthetic checks. Failed writes are logged and counted in memory without replay. The next successful transaction resumes from the stored count.
+
+Only committed transitions trigger optional Discord webhook delivery. Delivery waits up to five seconds, warns on error and has no durable retry queue. Credentials and webhook URLs stay outside the frontend.

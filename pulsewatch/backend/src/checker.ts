@@ -1,5 +1,6 @@
-import { healthUrl, nextState, saveCheck } from "./database.ts";
+import { healthUrl, monitorInterval, nextState, saveCheck } from "./database.ts";
 import { discordWebhook, notifyDiscord } from "./discord.ts";
+import { policy, type Policy } from "./monitoring.ts";
 
 export interface CheckResult {
   status: "UP" | "DOWN";
@@ -9,49 +10,68 @@ export interface CheckResult {
   error: string | null;
 }
 
-export async function checkHealth(): Promise<CheckResult> {
-  const start = performance.now();
-  let statusCode: number | null = null;
-  let errorMessage: string | null = null;
-  let data: unknown;
+const bodyLimit = 64 * 1024;
 
+async function validateJson(response: Response): Promise<string | null> {
+  if (!response.body) return "Server returned invalid JSON";
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0;
+  let text = "";
   try {
-    const response = await fetch(healthUrl, {
-      redirect: "error",
-      signal: AbortSignal.timeout(5000)
-    });
-    statusCode = response.status;
-    data = await response.json();
-    if (!response.ok) {
-      errorMessage = response.statusText || `HTTP ${statusCode}`;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > bodyLimit) return "JSON response exceeds 64 KiB";
+      text += decoder.decode(value, { stream: true });
+    }
+    JSON.parse(text + decoder.decode());
+    return null;
+  } catch (error) {
+    if (error instanceof SyntaxError || (error as NodeJS.ErrnoException)?.code === "ERR_ENCODING_INVALID_ENCODED_DATA") {
+      return "Server returned invalid JSON";
+    }
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export async function checkHealth(options: Partial<Policy> = {}): Promise<CheckResult> {
+  const { timeoutMs, expectedStatus, validateJson: requireJson } = { ...policy, ...options };
+  const start = performance.now();
+  const signal = AbortSignal.timeout(timeoutMs);
+  let response: Response | undefined;
+  let errorMessage: string | null = null;
+  try {
+    response = await fetch(healthUrl, { redirect: "manual", signal });
+    const matches = expectedStatus === null ? response.ok : response.status === expectedStatus;
+    if (!matches) {
+      errorMessage = `HTTP ${response.status}`;
+    } else if (requireJson) {
+      errorMessage = await validateJson(response);
     }
   } catch (error) {
-    if (error instanceof SyntaxError) {
-      errorMessage = "Server returned invalid JSON";
-    } else if (error instanceof Error && error.name === "TimeoutError") {
-      errorMessage = "Request timed out";
-    } else {
-      errorMessage = "Unable to connect to server";
-    }
-    process.exitCode = 1;
+    errorMessage = signal.aborted || (error instanceof Error && error.name === "TimeoutError")
+      ? "Request timed out"
+      : "Unable to connect to server";
+  } finally {
+    // Status-only checks finish at headers. Discard unread data, including oversized streams.
+    void response?.body?.cancel().catch(() => {});
   }
-
-  const result: CheckResult = {
+  return {
     status: errorMessage === null ? "UP" : "DOWN",
-    statusCode,
+    statusCode: response?.status ?? null,
     responseTime: performance.now() - start,
     timestamp: new Date().toISOString(),
     error: errorMessage
   };
-  if (data !== undefined) {
-    console.log("Response:", data);
-  }
-  return result;
 }
 
 let consecutiveFailures = 0;
 
-export async function monitor(store?: typeof saveCheck, webhook?: string) {
+async function runCheck(store?: typeof saveCheck, webhook?: string) {
   const result = await checkHealth();
   let state = nextState(consecutiveFailures, result.status);
   let saved = false;
@@ -59,9 +79,8 @@ export async function monitor(store?: typeof saveCheck, webhook?: string) {
     try {
       state = await store(result);
       saved = true;
-    } catch (error) {
-      console.error("Database write failed. Using memory for this check.",
-        error instanceof Error ? error.message : "Database unavailable");
+    } catch {
+      console.error("Database write failed. Using memory for this check.");
     }
   }
   consecutiveFailures = state.failures;
@@ -73,11 +92,30 @@ export async function monitor(store?: typeof saveCheck, webhook?: string) {
   if (saved && webhook && (state.opened || state.recovered)) {
     await notifyDiscord(webhook, result, state.failures);
   }
-  setTimeout(() => monitor(store, webhook), 5000);
+}
+
+export async function monitor(store?: typeof saveCheck, webhook?: string, readInterval?: typeof monitorInterval) {
+  let seconds = 5;
+  try {
+    if (policy.paused) return;
+    if (readInterval) {
+      try {
+        seconds = await readInterval();
+      } catch {
+        console.warn("Monitor interval unavailable. Using five seconds.");
+      }
+    }
+    await runCheck(store, webhook);
+  } catch {
+    console.error("Unexpected monitoring error. Retrying next cycle.");
+  } finally {
+    setTimeout(() => monitor(store, webhook, readInterval), seconds * 1000);
+  }
 }
 
 if (import.meta.main) {
   const webhook = discordWebhook(process.env.DISCORD_WEBHOOK_URL);
   console.log(webhook ? "Discord alerts enabled" : "Discord alerts disabled");
-  monitor(saveCheck, webhook);
+  if (policy.paused) console.log("Monitoring paused. Restart after changing MONITOR_PAUSED.");
+  void monitor(saveCheck, webhook, monitorInterval);
 }

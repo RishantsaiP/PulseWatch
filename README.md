@@ -2,6 +2,8 @@
 
 PulseWatch checks a local Express API, records response times in PostgreSQL and displays check history in a React dashboard. Three consecutive failures open an incident. The next successful check records recovery. Optional Discord alerts announce both events.
 
+The dashboard distinguishes API connectivity from monitor freshness. Analytics reports check success and the share of minutes with observations. Missing checks leave service availability unknown. See [monitor settings and calculations](pulsewatch/README.md#phase-1-monitoring-behavior).
+
 ![PulseWatch dashboard](pulsewatch/docs/dashboard-desktop.png)
 
 ## Run locally

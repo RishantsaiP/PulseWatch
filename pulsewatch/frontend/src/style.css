@@ -279,6 +279,39 @@ h1 span {
   font-variant-numeric: tabular-nums;
   margin-top: 4px;
 }
+.caution {
+  --accent: #ffa57a;
+  color: var(--accent);
+}
+.notice svg {
+  flex-shrink: 0;
+}
+.period {
+  font: 500 12px/1.45 DM, sans-serif;
+  color: var(--muted);
+  margin-top: 5px;
+  letter-spacing: normal;
+}
+.sync span::before {
+  content: " · ";
+}
+.overview-facts dd.period {
+  font: 500 12px DM, sans-serif;
+  letter-spacing: normal;
+}
+.measurement {
+  padding: var(--card-pad);
+}
+.measurement .facts {
+  margin: 16px 0;
+}
+.measurement .note {
+  line-height: 1.6;
+}
+.measurement .facts > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .btn {
   justify-content: center;
   gap: 10px;
@@ -1152,6 +1185,15 @@ dialog.wide {
   .sync {
     font-size: 12px;
     margin-top: 2px;
+  }
+  .sync span {
+    display: block;
+  }
+  .sync span::before {
+    content: none;
+  }
+  .measurement .facts dt {
+    min-height: 33px;
   }
   .actions {
     width: 100%;

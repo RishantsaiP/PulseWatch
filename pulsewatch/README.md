@@ -4,7 +4,32 @@
 
 Open [the dashboard](http://127.0.0.1:3000/) with the local API running. The Overview shows the selected period's check success rate, latency, total checks and incidents. Monitors and Incidents open detailed records. Analytics includes the chart and a CSV download for the current check selection.
 
-The green Live indicator means the browser is polling the API. A dashboard refresh retrieves existing data. Run the separate checker to collect new measurements. The timestamp under the page title shows the most recent sync and flags older checks. The settings gear controls polling frequency and time zone in this browser.
+**API online** means dashboard requests succeeded. The page heading shows the last successful dashboard sync and latest recorded monitoring check separately. Refresh retrieves saved data. Only the separate checker collects new measurements. The settings gear controls dashboard polling and time zone. With automatic polling enabled, the browser also verifies monitor status when a result expires.
+
+## Phase 1 monitoring behavior
+
+The checker and API read the following optional settings from the same ignored `.env`. Restart both after changing them. The checker continues to target only `http://127.0.0.1:3000/api/health`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `MONITOR_EXPECTED_STATUS` | blank | Accept any 2xx, or set one exact code from 200 to 599. Redirects are never followed. |
+| `MONITOR_TIMEOUT_MS` | 5000 | Request deadline in milliseconds, including reading JSON when enabled. |
+| `MONITOR_LATENCY_THRESHOLD_MS` | 1000 | A successful check slower than this is DEGRADED. |
+| `MONITOR_VALIDATE_JSON` | false | Set true to require valid JSON up to 64 KiB. |
+| `MONITOR_PAUSED` | false | Set true to skip requests and show PAUSED. |
+
+Both millisecond settings accept integers from 1 to 120000. By default the worker measures time to response headers and discards the body. JSON, plain text, HTML and empty 204 responses all work. Validation adds body reading and parsing to the measured latency. Empty, invalid or oversized JSON fails validation. Bodies are never logged or stored.
+
+The worker uses the monitor's stored `interval_seconds` after each cycle. PAUSED takes precedence. With no recorded check, status is UNKNOWN. At the last completion time plus interval plus request timeout plus one second of scheduling tolerance, the sample becomes STALE. Otherwise a failure is DOWN and a success is UP or DEGRADED. Slow successes still resolve incidents. An expired check never opens or resolves an incident.
+
+To try freshness locally, run the server and checker. After a successful check, stop only the checker with Ctrl+C. Leave the server running. With defaults, wait 11 seconds from the last check and refresh. Expect API online, a worker warning and Stale. Switch ranges and confirm the last check stays unchanged. Restart the checker and refresh after a new check.
+
+## Reading Analytics
+
+- **Check Success Rate** is 100 × successful checks / all saved checks in the range. No checks gives no rate. The API returns `checkSuccessRate` and keeps `uptimePercentage` as a compatibility alias.
+- **Monitoring coverage** is 100 × observed monitor-minutes / eligible monitor-minutes. Count each UTC calendar minute once for each monitor registered during any part of it, within the selected range. An attempt of either outcome covers that bucket. Include partial boundary minutes. With no eligible minutes the percentage is null.
+- **Unobserved minutes** are eligible buckets without a check. These include pauses. One sample does not establish uninterrupted monitoring within a minute.
+- **Time-based availability** would need reliable durations of service health. The API returns `availabilityPercentage: null`. Unobserved periods count toward neither confirmed uptime nor confirmed downtime.
 
 ## Working on the dashboard
 Run these commands from the folder containing package.json.
@@ -39,13 +64,13 @@ If port 3000 is occupied, run set PORT=3001 in Command Prompt before starting an
 ## Try the API in Postman
 With the server running, import `examples/PulseWatch.postman_collection.json` into Postman. Open PulseWatch Local and send Health, Stats, Monitors, Incidents, Latest two checks and Invalid limit. Expect 200 for the first five and 400 for Invalid limit. The collection uses port 3000.
 
-GET /api/stats summarizes all saved checks and counts incidents by start time. The stats, checks and incidents endpoints accept `?range=24h`, `7d`, `30d` or `all` (default). uptimePercentage is the percentage marked UP. Timing values are milliseconds across all attempts, including failures. With no checks, check counts are zero and the percentage and timings are null. History lists and CSV exports use the latest 100 rows in the selected period. The chart spaces points by check, so time gaps are visible in timestamps.
+GET /api/stats summarizes all saved checks and counts incidents by start time. Stats, checks and incidents accept `?range=24h`, `7d`, `30d` or `all` (default) and an optional `asOf` UTC timestamp from the monitors response. Timing values are milliseconds across all attempts, including failures. With no checks, counts are zero and timings are null. History lists and CSV exports use up to the latest 100 rows across monitors. Chart points are spaced by check. Timestamps reveal gaps.
 
 GET /api/incidents?limit=10 lists incidents by newest start time. The limit defaults to 10 and accepts 1 through 100. OPEN incidents have null resolvedAt and durationSeconds. RESOLVED durations span the third failed check to the first recorded success, including any gap in monitoring.
 
-GET /api/monitors lists registered targets and their last saved failure counts. Sending this request does not start a check.
+GET /api/monitors lists registered targets, failure counts, policy settings, latest observation, current status and expiration timestamp. It ignores history ranges and never starts a check.
 
-GET /api/checks returns the last 10 stored checks by descending ID. Use `?limit=2` to change the count (1–100). An empty history returns `{"checks":[]}`. A database failure returns 503. Only the separate checker adds rows, so the latest saved status may differ from the live health response.
+GET /api/checks returns the last 10 stored checks by descending completion time, breaking ties by descending ID. Use `?limit=2` to change the count (1–100). An empty history returns `{"checks":[]}`. A database failure returns 503.
 
 ## Optional Discord alerts
 Create a webhook for a Discord text channel under Server Settings → Integrations → Webhooks. Paste its URL after `DISCORD_WEBHOOK_URL=` in your local `.env` beside package.json. Keep it private. Leave it blank to disable alerts. Restart the checker after changes.
@@ -67,6 +92,4 @@ LIMIT 10;
 
 To test an outage, keep the checker running and stop the server for at least three failed checks. Expect one incident on the third failure. Restart the server and look for one recovery on the next successful check.
 
-With PulseWatch listening on port 3000, open a second terminal in the folder containing package.json and run npm run check. Expect HTTP 200, the PulseWatch JSON and elapsed milliseconds. The checker always uses port 3000.
-
-Look for an UP result with status code 200, elapsed milliseconds, a UTC timestamp and a null error. The monitor waits five seconds after each check. Stop the development server to see a connection error, then restart it to see the monitor recover. Press Ctrl+C in the monitor terminal to stop checking.
+With PulseWatch listening on port 3000, open a second terminal in the folder containing package.json and run `npm run check`. Look for an UP result with status code 200, elapsed milliseconds, a UTC timestamp and a null error. Press Ctrl+C in the monitor terminal to stop checking.
